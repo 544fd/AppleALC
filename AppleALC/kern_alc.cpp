@@ -715,6 +715,18 @@ IOReturn AlcEnabler::performPowerChange(IOService *hdaDriver, uint32_t from, uin
 		SYSLOG("alc", "power change failed to obtain hda codec");
 	}
 
+	// CUSTOM QUIRK v3 (beep-hum root fix, always-on, last-word override): AppleHDA
+	// leaves the ALC887 beep widget (nid 0x0e) amplifier unmuted, which injects mains
+	// hum into the analog output (VoodooHDA never enabled beep). Mute both beep amp
+	// channels as the FINAL verb of every power transition ending in Active, so the
+	// mute always wins over wake/init verbs issued above. Gated to codec 0x10EC0887.
+	if (callbackAlc && hdaCodec && ret == kIOReturnSuccess && to == ALCAudioDeviceActive) {
+		auto humVendor = OSDynamicCast(OSNumber, hdaCodec->getProperty("IOHDACodecVendorID"));
+		if (humVendor && humVendor->unsigned32BitValue() == 0x10EC0887) {
+			IOHDACodecDevice_executeVerb(hdaCodec, 0x0e, 0x70b, 0x8082, nullptr, false);
+		}
+	}
+
 	return ret;
 }
 
