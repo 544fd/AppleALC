@@ -670,6 +670,18 @@ void AlcEnabler::validateControllers() {
 
 #ifdef HAVE_ANALOG_AUDIO
 IOReturn AlcEnabler::performPowerChange(IOService *hdaDriver, uint32_t from, uint32_t to, unsigned int *timer) {
+	// CUSTOM QUIRK (idle-hum root fix): with -alcnosleep, refuse the Idle power-down for
+	// the ALC887 codec only, by rewriting the transition target to Active before the
+	// original routine runs. AppleHDA therefore never issues node-level D3 verbs while
+	// the system is awake. System-sleep (Sleep) transitions are intentionally untouched.
+	if (callbackAlc && hdaDriver && to == ALCAudioDeviceIdle && checkKernelArgument("-alcnosleep")) {
+		auto quirkCodec = OSDynamicCast(IOService, hdaDriver->getParentEntry(gIOServicePlane));
+		auto quirkVendor = quirkCodec ? OSDynamicCast(OSNumber, quirkCodec->getProperty("IOHDACodecVendorID")) : nullptr;
+		if (quirkVendor && quirkVendor->unsigned32BitValue() == 0x10EC0887) {
+			DBGLOG("alc", "no-sleep quirk: refusing idle power-down for codec 10EC0887");
+			to = ALCAudioDeviceActive;
+		}
+	}
 	IOReturn ret = FunctionCast(performPowerChange, callbackAlc->orgPerformPowerChange)(hdaDriver, from, to, timer);
 
 	auto hdaCodec = hdaDriver ? OSDynamicCast(IOService, hdaDriver->getParentEntry(gIOServicePlane)) : nullptr;
