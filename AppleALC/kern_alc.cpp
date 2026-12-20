@@ -384,6 +384,23 @@ bool AlcEnabler::AppleHDAController_start(IOService* service, IOService* provide
 
 IOReturn AlcEnabler::IOHDACodecDevice_executeVerb(void *hdaCodecDevice, uint16_t nid, uint16_t verb, uint16_t param, unsigned int *output, bool waitForSuccess)
 {
+	// CUSTOM QUIRK v4 (power_save=0 analogue, verb-level): refuse ANY SET_POWER_STATE
+	// (0x705) verb that would drop the ALC887 or one of its widgets to D2/D3. This is
+	// the exact functional equivalent of the Linux "options snd-hda-intel power_save=0"
+	// fix for idle hum (noise appears seconds after playback stops, disappears during
+	// playback, independent of volume). Covers both codec-level and per-node D3 verbs,
+	// including the ones AppleHDA issues directly per-widget after a stream ends, which
+	// the driver-level Idle rewrite alone cannot stop. Gated to vendor 0x10EC0887; the
+	// Intel HDMI codec (0x8086280b) is untouched. System sleep is disabled machine-wide
+	// (pmset SleepDisabled=1), so the D0 clamp never interferes with sleep/resume.
+	// IOHDACodecDevice derives from IOService directly, so the pointer is valid here.
+	if (callbackAlc && hdaCodecDevice && verb == 0x705 && (param & 0x3) >= 2) {
+		auto quirkDev = reinterpret_cast<IOService *>(hdaCodecDevice);
+		auto quirkVen = OSDynamicCast(OSNumber, quirkDev->getProperty("IOHDACodecVendorID"));
+		if (quirkVen && quirkVen->unsigned32BitValue() == 0x10EC0887) {
+			param &= 0xfffc; // clamp the D-state target to D0
+		}
+	}
 	if (verb & 0xff0) {
 		// 12 bit verb
 		DBGLOG("alc", "IOHDACodecDevice::executeVerb with parameters nid = 0x%02X, verb = 0x%03X, param = 0x%02X", nid, verb, param);
@@ -713,18 +730,6 @@ IOReturn AlcEnabler::performPowerChange(IOService *hdaDriver, uint32_t from, uin
 
 	} else {
 		SYSLOG("alc", "power change failed to obtain hda codec");
-	}
-
-	// CUSTOM QUIRK v3 (beep-hum root fix, always-on, last-word override): AppleHDA
-	// leaves the ALC887 beep widget (nid 0x0e) amplifier unmuted, which injects mains
-	// hum into the analog output (VoodooHDA never enabled beep). Mute both beep amp
-	// channels as the FINAL verb of every power transition ending in Active, so the
-	// mute always wins over wake/init verbs issued above. Gated to codec 0x10EC0887.
-	if (callbackAlc && hdaCodec && ret == kIOReturnSuccess && to == ALCAudioDeviceActive) {
-		auto humVendor = OSDynamicCast(OSNumber, hdaCodec->getProperty("IOHDACodecVendorID"));
-		if (humVendor && humVendor->unsigned32BitValue() == 0x10EC0887) {
-			IOHDACodecDevice_executeVerb(hdaCodec, 0x0e, 0x70b, 0x8082, nullptr, false);
-		}
 	}
 
 	return ret;
